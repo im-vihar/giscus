@@ -430,6 +430,53 @@ task.spawn(function()
     end
 end)
 
+
+-- Executor print/warn often bypass LogService entirely, so wrap them in
+-- getgenv too. Originals still run, so the PC console shows everything.
+local function bufferConsoleLine(prefix, ...)
+    if not session.consoleStreaming and os.clock() > session.consoleUntil then
+        return
+    end
+    local parts = {}
+    for i = 1, select("#", ...) do
+        parts[i] = tostring(select(i, ...))
+    end
+    if #session.consoleBuffer >= 100 then
+        session.consoleDropped += 1
+        return
+    end
+    table.insert(session.consoleBuffer, prefix .. table.concat(parts, "\t"))
+end
+
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+if not genv.__lair_print_wrapped then
+    genv.__lair_print_wrapped = true
+    local origPrint = genv.print or print
+    local origWarn = genv.warn or warn
+    genv.__lair_orig_print = origPrint
+    genv.__lair_orig_warn = origWarn
+    genv.print = function(...)
+        bufferConsoleLine("", ...)
+        return origPrint(...)
+    end
+    genv.warn = function(...)
+        bufferConsoleLine("[warn] ", ...)
+        return origWarn(...)
+    end
+else
+    -- Re-running lair: point the existing wrappers at this session
+    local origPrint = genv.__lair_orig_print or print
+    local origWarn = genv.__lair_orig_warn or warn
+    genv.print = function(...)
+        bufferConsoleLine("", ...)
+        return origPrint(...)
+    end
+    genv.warn = function(...)
+        bufferConsoleLine("[warn] ", ...)
+        return origWarn(...)
+    end
+end
+
 local function execCode(code)
     local fn, compileErr = loadstring(code)
     if not fn then
