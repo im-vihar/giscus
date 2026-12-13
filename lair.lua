@@ -92,6 +92,7 @@ local function sendHelp()
 - help : show this command list
 - exec <code> : run Luau code, console output + errors sent back to channel
 - console on|off|<seconds> : stream Roblox console output to channel
+- game : output current game name, PlaceId and JobId
 - say <text> : send chat message in game
 - kick [reason] : kick local player with optional reason
 - kill : kill local player
@@ -475,6 +476,19 @@ local function handleCommand(commandBody)
         sendHelp()
     elseif lowerCmd == "exec" then
         execCode(arg)
+    elseif lowerCmd == "game" then
+        task.spawn(function()
+            local name = "unknown"
+            local ok, info = pcall(function()
+                return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+            end)
+            if ok and info and info.Name then
+                name = info.Name
+            end
+            sendHackChat("[" .. displayName .. "] game: " .. name
+                .. " | PlaceId: " .. tostring(game.PlaceId)
+                .. " | JobId: " .. tostring(game.JobId))
+        end)
     elseif lowerCmd == "console" then
         local mode = arg:lower()
         if mode == "on" then
