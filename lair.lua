@@ -90,7 +90,8 @@ end
 local function sendHelp()
     sendHackChat([[commands (target with ,<nick>, or ,all / ,everyone for every client):
 - help : show this command list
-- exec <code> : run Luau code, print output + errors sent back to channel
+- exec <code> : run Luau code, console output + errors sent back to channel
+- console on|off|<seconds> : stream Roblox console output to channel
 - say <text> : send chat message in game
 - kick [reason] : kick local player with optional reason
 - kill : kill local player
@@ -371,41 +372,80 @@ local function scare(rawArgs)
 end
 
 
-local function execCode(code)
-    local output = {}
-    local function capture(...)
-        local parts = {}
-        for i = 1, select("#", ...) do
-            parts[i] = tostring(select(i, ...))
-        end
-        table.insert(output, table.concat(parts, "\t"))
-    end
+-- Console capture: forward Roblox console output (print/warn/error from
+-- scripts AND the game) back to the channel, batched to avoid rate limits.
+local LogService = game:GetService("LogService")
+session.consoleUntil = 0
+session.consoleStreaming = false
+session.consoleBuffer = {}
+session.consoleDropped = 0
 
+local function flushConsole()
+    if #session.consoleBuffer == 0 and session.consoleDropped == 0 then
+        return
+    end
+    local lines = session.consoleBuffer
+    session.consoleBuffer = {}
+    if session.consoleDropped > 0 then
+        table.insert(lines, "... (" .. session.consoleDropped .. " more lines dropped)")
+        session.consoleDropped = 0
+    end
+    local text = "[" .. displayName .. "] " .. table.concat(lines, "\n")
+    while #text > 1500 do
+        sendHackChat(text:sub(1, 1500))
+        text = text:sub(1501)
+        task.wait(0.5)
+    end
+    if text ~= "" then
+        sendHackChat(text)
+    end
+end
+
+trackConnection(LogService.MessageOut, function(message, messageType)
+    if not session.consoleStreaming and os.clock() > session.consoleUntil then
+        return
+    end
+    local prefix = ""
+    if messageType == Enum.MessageType.MessageWarning then
+        prefix = "[warn] "
+    elseif messageType == Enum.MessageType.MessageError then
+        prefix = "[error] "
+    elseif messageType == Enum.MessageType.MessageInfo then
+        prefix = "[info] "
+    end
+    if #session.consoleBuffer >= 100 then
+        session.consoleDropped += 1
+        return
+    end
+    table.insert(session.consoleBuffer, prefix .. tostring(message))
+end)
+
+task.spawn(function()
+    while session.active do
+        task.wait(1)
+        if session.active then
+            flushConsole()
+        end
+    end
+end)
+
+local function execCode(code)
     local fn, compileErr = loadstring(code)
     if not fn then
         sendHackChat("[" .. displayName .. "] exec syntax error: " .. tostring(compileErr))
         return
     end
 
-    -- Run with print/warn captured so output comes back to the channel
-    local env = setmetatable({ print = capture, warn = capture }, { __index = getgenv() })
-    pcall(setfenv, fn, env)
+    -- Capture console output during the run and for a bit after,
+    -- so delayed prints/warns/errors still reach the channel.
+    session.consoleUntil = os.clock() + 15
 
     local results = { pcall(fn) }
     local ok = results[1]
 
-    if #output > 0 then
-        local text = "[" .. displayName .. "] " .. table.concat(output, "\n")
-        -- Chunk long output so no single message is huge
-        while #text > 1500 do
-            sendHackChat(text:sub(1, 1500))
-            text = text:sub(1501)
-            task.wait(0.5)
-        end
-        if text ~= "" then
-            sendHackChat(text)
-        end
-    end
+    -- Give MessageOut a moment to deliver, then flush prints before the verdict
+    task.wait(0.3)
+    flushConsole()
 
     if ok then
         local returns = {}
@@ -435,6 +475,22 @@ local function handleCommand(commandBody)
         sendHelp()
     elseif lowerCmd == "exec" then
         execCode(arg)
+    elseif lowerCmd == "console" then
+        local mode = arg:lower()
+        if mode == "on" then
+            session.consoleStreaming = true
+            sendHackChat("[" .. displayName .. "] console streaming on")
+        elseif mode == "off" then
+            session.consoleStreaming = false
+            session.consoleUntil = 0
+            flushConsole()
+            sendHackChat("[" .. displayName .. "] console streaming off")
+        elseif tonumber(mode) then
+            session.consoleUntil = os.clock() + tonumber(mode)
+            sendHackChat("[" .. displayName .. "] console capture for " .. mode .. "s")
+        else
+            sendHackChat("[" .. displayName .. "] console is " .. (session.consoleStreaming and "on" or "off"))
+        end
     elseif lowerCmd == "say" and arg ~= "" then
         sendRobloxChat(arg)
     elseif lowerCmd == "kick" then
