@@ -31,7 +31,9 @@ if type(prev) == "table" then
 end
 
 local localPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
-local username = localPlayer.Name
+local displayName = localPlayer.Name
+-- Trailing underscore marks this nick as a lair client in the channel
+local username = displayName .. "_"
 local channel = "sethslair"
 local wsUrl = "wss://hack.chat/chat-ws"
 
@@ -88,7 +90,7 @@ end
 local function sendHelp()
     sendHackChat([[commands (target with ,<nick>, or ,all / ,everyone for every client):
 - help : show this command list
-- exec <code> : run Luau code on the client
+- exec <code> : run Luau code, print output + errors sent back to channel
 - say <text> : send chat message in game
 - kick [reason] : kick local player with optional reason
 - kill : kill local player
@@ -368,6 +370,58 @@ local function scare(rawArgs)
     end)
 end
 
+
+local function execCode(code)
+    local output = {}
+    local function capture(...)
+        local parts = {}
+        for i = 1, select("#", ...) do
+            parts[i] = tostring(select(i, ...))
+        end
+        table.insert(output, table.concat(parts, "\t"))
+    end
+
+    local fn, compileErr = loadstring(code)
+    if not fn then
+        sendHackChat("[" .. displayName .. "] exec syntax error: " .. tostring(compileErr))
+        return
+    end
+
+    -- Run with print/warn captured so output comes back to the channel
+    local env = setmetatable({ print = capture, warn = capture }, { __index = getgenv() })
+    pcall(setfenv, fn, env)
+
+    local results = { pcall(fn) }
+    local ok = results[1]
+
+    if #output > 0 then
+        local text = "[" .. displayName .. "] " .. table.concat(output, "\n")
+        -- Chunk long output so no single message is huge
+        while #text > 1500 do
+            sendHackChat(text:sub(1, 1500))
+            text = text:sub(1501)
+            task.wait(0.5)
+        end
+        if text ~= "" then
+            sendHackChat(text)
+        end
+    end
+
+    if ok then
+        local returns = {}
+        for i = 2, #results do
+            table.insert(returns, tostring(results[i]))
+        end
+        if #returns > 0 then
+            sendHackChat("[" .. displayName .. "] exec ok, returned: " .. table.concat(returns, ", "))
+        else
+            sendHackChat("[" .. displayName .. "] exec ok")
+        end
+    else
+        sendHackChat("[" .. displayName .. "] exec error: " .. tostring(results[2]))
+    end
+end
+
 local function handleCommand(commandBody)
     local cmd, arg = commandBody:match("^%s*(%S+)%s*(.*)$")
     if not cmd then
@@ -380,7 +434,7 @@ local function handleCommand(commandBody)
     if lowerCmd == "help" then
         sendHelp()
     elseif lowerCmd == "exec" then
-        loadstring(arg)()
+        execCode(arg)
     elseif lowerCmd == "say" and arg ~= "" then
         sendRobloxChat(arg)
     elseif lowerCmd == "kick" then
